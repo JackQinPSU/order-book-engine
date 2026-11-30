@@ -109,6 +109,39 @@ Stores:
 - Execution quantity
 - Timestamp
 
+## Order Lookup: Three Index Tables
+
+Cancels and executions arrive with only an order ID. The engine finds the order through three O(1) hash lookups, one per layer:
+
+```
+order_id
+   │  MatchingEngine::order_to_symbol_   → which book?  (AAPL, MSFT, ...)
+   ▼
+OrderBook
+   │  OrderBook::order_side_             → which side?  (bids_ / asks_)
+   ▼
+BookSide
+   │  BookSide::orders_                  → exact node in the price-level queue
+   ▼
+Order
+```
+
+An order is registered in all three tables only when it actually rests on the book (a LIMIT order with quantity left after matching). Every path that removes a resting order (cancel, full fill by an incoming order, full execution reported by the feed) must remove it from all three. If one table is missed, the layers disagree about which orders exist.
+
+### Why three tables instead of one
+
+**Why it is split:** each class is self-contained. `BookSide` and `OrderBook` can be used and unit-tested on their own, without a `MatchingEngine` above them.
+
+**What it costs:**
+
+- **Speed:** three hash lookups (and potential cache misses) per cancel or execution.
+- **Memory:** each resting order's ID is stored three times.
+- **Correctness risk:** three pieces of state must stay in sync on every add and remove.
+
+**What production engines often do instead:** a single map `order_id → Order*`, where the order itself carries its symbol, side, price and its links in the price-level queue, so one lookup finds everything. Nasdaq ITCH order reference numbers are mostly increasing, so the map can even be a `std::vector` indexed by ID, with no hashing at all.
+
+**Decision:** keep the layered design while correctness is the priority. Revisit it when replaying a full day of ITCH data. If benchmarks show the lookups are a bottleneck, merge them into a single table. Measure first, then optimize.
+
 ## Matching Logic
 
 The engine uses price-time priority.
