@@ -100,8 +100,8 @@ std::vector<Trade> OrderBook::matchIncoming(const std::shared_ptr<Order>& incomi
                                                       
         if (!crosses) break;
 
-        const int qty = std::min(incoming->getRemaining(), maker->getRemaining());
-        if (qty <= 0) break;
+        const Quantity qty = std::min(incoming->getRemaining(), maker->getRemaining());
+        if (qty == 0) break;
 
         // apply fills (must exist on Order)
         incoming->fill(qty);
@@ -124,7 +124,7 @@ std::vector<Trade> OrderBook::matchIncoming(const std::shared_ptr<Order>& incomi
 Trade OrderBook::makeTrade(const std::shared_ptr<Order>& taker,
                            const std::shared_ptr<Order>& maker,
                            Price price,
-                           int qty) {
+                           Quantity qty) {
     if (!taker || !maker) throw std::invalid_argument("Null taker/maker in makeTrade");
 
     Trade t;        // Create Trade snapshot
@@ -147,12 +147,12 @@ bool OrderBook::hasOrder(int64_t order_id) const {
 std::vector<Trade> OrderBook::modifyOrder(
     int64_t order_id,
     Price new_price,
-    int new_qty,
+    Quantity new_qty,
     int64_t timestamp
 ) {
     std::vector<Trade> trades;
 
-    if (new_qty <= 0) {
+    if (new_qty == 0) {
         throw std::invalid_argument("Modified quantity must be positive");
     }
 
@@ -171,8 +171,8 @@ std::vector<Trade> OrderBook::modifyOrder(
     }
 
     Price old_price = existing->getPrice();
-    int old_qty = existing->getQuantity();
-      int old_filled = existing->getFilled();
+    Quantity old_qty = existing->getQuantity();
+    Quantity old_filled = existing->getFilled();
 
     if (new_qty < old_filled) {
         throw std::invalid_argument("Modified quantity cannot be less than filled quantity");
@@ -214,4 +214,38 @@ std::vector<Trade> OrderBook::modifyOrder(
     trades = addOrder(modified);
 
     return trades;
+}
+ExecResult OrderBook::executeOrder(int64_t order_id, Quantity qty, int64_t timestamp, Trade& out) {
+    auto it = order_side_.find(order_id);           // lookup side in order_side_,
+    if (it == order_side_.end()) return ExecResult::UNKNOWN_ORDER;         // returns UNKNOWN_ORDER if not found
+
+    const Side s = it->second;
+    BookSide& my_side = (s == Side::BUY) ? bids_ : asks_;
+
+    auto order = my_side.findOrder(order_id);
+
+    if (!order) return ExecResult::UNKNOWN_ORDER;
+
+    if (qty == 0 || qty > order->getRemaining()) return ExecResult::BAD_QTY;   // Book is now wrong
+
+    order->fill(qty);
+
+    out.trade_id = ++trade_counter_;
+    out.symbol = symbol_;
+    out.maker_order_id = order_id;          // resting order 
+    out.taker_order_id = 0;
+    out.taker_side = (s == Side::BUY) ? Side::SELL : Side::BUY;
+    out.price = to_double(order->getPrice());
+    out.quantity = qty;
+    out.timestamp = timestamp;
+    
+
+
+
+    if (order -> isFilled()) {
+        my_side.removeOrder(order_id);
+        order_side_.erase(it);                      // erase on both my_side and order_side
+    }
+    return ExecResult::OK;
+
 }
