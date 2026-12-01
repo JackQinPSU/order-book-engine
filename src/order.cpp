@@ -6,7 +6,7 @@ Order::Order(int64_t order_id,
              std::string symbol,
              Side side,
              Price price,
-             int quantity,
+             Quantity quantity,
              int64_t timestamp,
              OrderType order_type)
     : order_id_(order_id),
@@ -18,11 +18,11 @@ Order::Order(int64_t order_id,
       timestamp_(timestamp),
       order_type_(order_type) {}
 
-void Order::fill(int qty) {
+void Order::fill(Quantity qty) {
     filled_ += qty;
 }
 
-bool Order::resize(int new_qty) {
+bool Order::resize(Quantity new_qty) {
     if (new_qty <= filled_) return false;
     quantity_ = new_qty;
     return true;
