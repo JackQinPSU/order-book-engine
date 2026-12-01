@@ -5,29 +5,29 @@
 #include "event.h"
 #include "trade.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include <functional>
 
 class MatchingEngine {
 public:
     MatchingEngine() = default;
 
-    // Process a single event. Returns any trades produced.
-    std::vector<Trade> process(const Event& event);
+    // Create the book for `symbol` (if new) and return its id. Idempotent.
+    // Call this for every symbol before processing events.
+    SymbolId registerSymbol(const std::string& symbol);
 
-    // Convenience overloads
-    std::vector<Trade> process(const NewOrderEvent& e);
-    std::vector<Trade> process(const CancelOrderEvent& e);
-    std::vector<Trade> process(const ModifyOrderEvent& e);
+    // Process a single event. Returns any trades produced.
+    std::vector<Trade> process(const EngineEvent& event);
 
     // Register a callback fired for every trade (e.g. for logging/market data)
     using TradeCallback = std::function<void(const Trade&)>;
     void onTrade(TradeCallback cb) { trade_cb_ = std::move(cb); }
 
-    // Access a specific book (returns nullptr if symbol not found)
+    // Access a specific book (returns nullptr if not registered)
+    OrderBook* getBook(SymbolId id);
     OrderBook* getBook(const std::string& symbol);
 
     // Print all books
@@ -36,15 +36,24 @@ public:
     // Stats
     size_t numSymbols() const { return books_.size(); }
     int64_t totalTrades() const { return total_trades_; }
+    // Events our book could not apply (e.g. ExecResult != OK). Non-zero means we may be out of sync.
+    int64_t rejectedEvents() const { return rejected_events_; }
 
 private:
-    // Lazily creates a book if symbol is new
-    OrderBook& getOrCreateBook(const std::string& symbol);
+    std::vector<Trade> handleNew(const EngineEvent& e);
+    std::vector<Trade> handleCancel(const EngineEvent& e);
+    std::vector<Trade> handleModify(const EngineEvent& e);
+    std::vector<Trade> handleExecute(const EngineEvent& e);
 
-    std::unordered_map<std::string, std::unique_ptr<OrderBook>> books_;
-    std::unordered_map<int64_t, std::string> order_to_symbol_;  // O(1) cancel routing
+    // Count trades and fire the callback for each.
+    void publish(const std::vector<Trade>& trades);
+
+    std::vector<std::unique_ptr<OrderBook>> books_;              // index = SymbolId
+    std::unordered_map<std::string, SymbolId> symbol_ids_;       // name -> id
+    std::unordered_map<int64_t, SymbolId> order_to_symbol_;      // O(1) cancel routing
     TradeCallback trade_cb_;
     int64_t total_trades_ = 0;
+    int64_t rejected_events_ = 0;
 };
 
 #endif // MATCHING_ENGINE_H
