@@ -57,6 +57,15 @@ TEST_F(BookSideTest, Asks_BestPriceIsLowest) {
     EXPECT_EQ(*best, to_fixed(98.0));
 }
 
+// -------------------- Level volume must not overflow 32 bits --------------------
+
+TEST_F(BookSideTest, VolumeAtPriceSumsPastUint32Max) {
+    bids.addOrder(std::make_shared<Order>(1, "AAPL", Side::BUY, to_fixed(100.0), UINT32_MAX, 1));
+    bids.addOrder(std::make_shared<Order>(2, "AAPL", Side::BUY, to_fixed(100.0), UINT32_MAX, 2));
+
+    EXPECT_EQ(bids.getVolumeAtPrice(to_fixed(100.0)), Volume{UINT32_MAX} * 2);
+}
+
 // -------------------- FIFO within same price level --------------------
 
 TEST_F(BookSideTest, SamePrice_FIFO_ReturnsOldestFirst) {
