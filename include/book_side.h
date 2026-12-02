@@ -33,7 +33,7 @@ public:
     bool removeOrder(int64_t order_id);
 
     // Get total volumn at a price level
-    int getVolumeAtPrice(Price price) const;
+    Volume getVolumeAtPrice(Price price) const;
 
     // Print book state 
     void print(int levels = 5) const;
