@@ -249,3 +249,26 @@ ExecResult OrderBook::executeOrder(int64_t order_id, Quantity qty, int64_t times
     return ExecResult::OK;
 
 }
+
+ExecResult OrderBook::reduceOrder(int64_t order_id, Quantity qty) {
+    auto it = order_side_.find(order_id);
+    if (it == order_side_.end()) return ExecResult::UNKNOWN_ORDER;
+
+    const Side s = it -> second;
+    BookSide& my_side = (s == Side::BUY) ? bids_ : asks_;
+
+    auto order = my_side.findOrder(order_id);
+
+    if (!order) return ExecResult::UNKNOWN_ORDER;
+    if (qty == 0 || qty > order->getRemaining()) return ExecResult::BAD_QTY;
+    if (qty == order->getRemaining()) {
+        my_side.removeOrder(order_id);
+        order_side_.erase(it);
+        return ExecResult::OK;
+    };
+
+
+    order->resize(order->getQuantity() - qty);       // resize modify order in place
+
+    return ExecResult::OK;
+}
