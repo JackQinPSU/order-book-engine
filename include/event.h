@@ -1,90 +1,93 @@
 #ifndef EVENT_H
 #define EVENT_H
 
-#include <string>
-#include <cstdint>
 #include <chrono>
+#include <cstdint>
+#include <type_traits>
 #include "types.h"
 
-enum class EventType {
+enum class EventType : uint8_t {
     NEW_ORDER,
     CANCEL_ORDER,
-    MODIFY_ORDER
+    MODIFY_ORDER,
+    EXECUTE_ORDER,
+    PARTIAL_CANCEL
 };
 
-// Base event
-class Event {
-public:
-    Event(EventType type, int64_t timestamp)
-        : type_(type), timestamp_(timestamp) {}
-
-    EventType getType()      const { return type_; }
-    int64_t   getTimestamp() const { return timestamp_; }
-
-    virtual ~Event() = default;
-
-protected:
-    EventType type_;
-    int64_t   timestamp_;
+// One flat event type for every command the engine accepts.
+struct EngineEvent {
+    EventType type;
+    Side side;
+    OrderType order_type;
+    SymbolId symbol_id;
+    int64_t order_id;
+    Price price;
+    Quantity qty;
+    int64_t timestamp;
 };
 
-// New Order
-class NewOrderEvent : public Event {
-public:
-    NewOrderEvent(int64_t order_id, std::string symbol, Side side,
-                  Price price, int quantity, int64_t timestamp,
-                  OrderType order_type = OrderType::LIMIT)
-        : Event(EventType::NEW_ORDER, timestamp),
-          order_id_(order_id), symbol_(std::move(symbol)),
-          side_(side), price_(price), quantity_(quantity),
-          order_type_(order_type) {}
+static_assert(std::is_trivially_copyable_v<EngineEvent>,
+              "EngineEvent must be memcpy-able so it can go through a ring buffer");
+static_assert(std::is_standard_layout_v<EngineEvent>, "EngineEvent must be plain data");
+static_assert(sizeof(EngineEvent) <= 64, "EngineEvent should fit in one cache line");
 
-    int64_t     getOrderId()  const { return order_id_; }
-    std::string getSymbol()   const { return symbol_; }
-    Side        getSide()     const { return side_; }
-    Price       getPrice()    const { return price_; }
-    int         getQuantity() const { return quantity_; }
-    OrderType   getOrderType() const { return order_type_; }
+// ---- Factories: fields an event type doesn't use stay zero ----
 
-private:
-    int64_t     order_id_;
-    std::string symbol_;
-    Side        side_;
-    Price       price_;   // fixed-point
-    int         quantity_;
-    OrderType   order_type_;
+inline EngineEvent makeNewOrder(int64_t order_id, SymbolId symbol_id, Side side, Price price,
+                                Quantity qty, int64_t timestamp,
+                                OrderType order_type = OrderType::LIMIT) {
+    EngineEvent e{};
+    e.type       = EventType::NEW_ORDER;
+    e.order_id   = order_id;
+    e.symbol_id  = symbol_id;
+    e.side       = side;
+    e.price      = price;
+    e.qty        = qty;
+    e.timestamp  = timestamp;
+    e.order_type = order_type;
+    return e;
+}
 
-};
+inline EngineEvent makeCancel(int64_t order_id, int64_t timestamp) {
+    EngineEvent e{};
+    e.type      = EventType::CANCEL_ORDER;
+    e.order_id  = order_id;
+    e.timestamp = timestamp;
+    return e;
+}
 
-// Cancel Order
-class CancelOrderEvent : public Event {
-public:
-    CancelOrderEvent(int64_t order_id, int64_t timestamp)
-        : Event(EventType::CANCEL_ORDER, timestamp),
-          order_id_(order_id) {}
+inline EngineEvent makeModify(int64_t order_id, Price new_price, Quantity new_qty,
+                              int64_t timestamp) {
+    EngineEvent e{};
+    e.type      = EventType::MODIFY_ORDER;
+    e.order_id  = order_id;
+    e.price     = new_price;
+    e.qty       = new_qty;
+    e.timestamp = timestamp;
+    return e;
+}
 
-    int64_t getOrderId() const { return order_id_; }
+// Exchange reported that resting order `order_id` traded `qty`.
+inline EngineEvent makeExecute(int64_t order_id, Quantity qty, int64_t timestamp) {
+    EngineEvent e{};
+    e.type      = EventType::EXECUTE_ORDER;
+    e.order_id  = order_id;
+    e.qty       = qty;
+    e.timestamp = timestamp;
+    return e;
+}
 
-private:
-    int64_t order_id_;
-};
 
-// Modify Order (stub — implement alongside MODIFY_ORDER handling in MatchingEngine)
-class ModifyOrderEvent : public Event {
-public:
-    ModifyOrderEvent(int64_t order_id, Price new_price, int new_qty, int64_t timestamp)
-        : Event(EventType::MODIFY_ORDER, timestamp),
-          order_id_(order_id), new_price_(new_price), new_qty_(new_qty) {}
 
-    int64_t getOrderId()  const { return order_id_; }
-    Price   getNewPrice() const { return new_price_; }
-    int     getNewQty()   const { return new_qty_; }
-
-private:
-    int64_t order_id_;
-    Price   new_price_;
-    int     new_qty_;
-};
+// Exchange reported that resting order `order_id` cancelled `qty` of its shares (ITCH 'X').
+inline EngineEvent makePartialCancel(int64_t order_id, Quantity qty, int64_t timestamp) {
+    EngineEvent e{};
+    e.type      = EventType::PARTIAL_CANCEL;
+    e.order_id  = order_id;
+    e.qty       = qty;
+    e.timestamp = timestamp;
+    return e;
+}
 
 inline int64_t getCurrentTimestamp() {
     using namespace std::chrono;
