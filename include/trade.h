@@ -12,7 +12,7 @@ struct Trade {
     int64_t maker_order_id;
     Side taker_side;
     double price;
-    int quantity;
+    Quantity quantity;
     int64_t timestamp;
     
     void print() const;

@@ -11,6 +11,14 @@
 #include <unordered_map>
 #include <vector>
 
+// Outcome of applying an exchange-reported execution to our copy of the book.
+enum class ExecResult : uint8_t {
+    OK,             // applied; `out` holds the trade
+    UNKNOWN_ORDER,  // order_id not resting here (missed its add, or joined the feed late)
+    BAD_QTY,        // qty == 0 or qty > remaining: our book disagrees with the exchange
+    DUPLICATE_ID    // replace's new order id is already resting: our book disagrees
+};
+
 class OrderBook {
 public:
     explicit OrderBook(std::string symbol);
@@ -39,9 +47,27 @@ public:
     std::vector<Trade> modifyOrder(
     int64_t order_id,
     Price new_price,
-    int new_qty,
+    Quantity new_qty,
     int64_t timestamp
     );
+
+    // Apply an execution reported by an exchange feed (e.g. ITCH 'E') to one specific
+    // resting order. The exchange already matched it, so this does NOT run matchIncoming.
+    // On OK, writes the trade to `out`. On any other result the book and `out` are unchanged.
+    ExecResult executeOrder(int64_t order_id, Quantity qty, int64_t timestamp, Trade& out);
+
+    // Apply a partial cancel reported by an exchange feed (ITCH 'X'): shrink a resting order
+    // by `qty` shares IN PLACE, so it keeps its queue position. No trade is produced.
+    // qty == remaining removes the order. qty == 0 or qty > remaining -> BAD_QTY, book unchanged.
+    ExecResult reduceOrder(int64_t order_id, Quantity qty);
+
+    // Apply a replace reported by an exchange feed (ITCH 'U'): remove `old_id` and rest
+    // `new_id` on the same side at new_price/new_qty, at the back of its level's queue.
+    // Like executeOrder, this mirrors what the exchange already did, so it does NOT run
+    // matchIncoming. Checks everything before changing anything: on any non-OK result
+    // the book is unchanged.
+    ExecResult replaceOrder(OrderId old_id, OrderId new_id, Price new_price,
+                            Quantity new_qty, Timestamp timestamp);
 
 private:
     std::string symbol_;
@@ -61,7 +87,7 @@ private:
     Trade makeTrade(const std::shared_ptr<Order>& buy,
                     const std::shared_ptr<Order>& sell,
                     Price price,
-                    int qty);
+                    Quantity qty);
 };
 
 #endif

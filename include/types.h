@@ -28,6 +28,12 @@ inline const char* to_string(OrderType t) {
 using Price =  int64_t; // Price in 4 decimal places (e.g., $100.50 -> 10050) so that we can avoid floating point issues.
 constexpr int64_t PRICE_SCALE = 10000; 
 
+using Quantity = uint32_t; // Shares in one order/execution. Matches ITCH 5.0's 4-byte share fields.
+using Volume   = uint64_t; // Sum of many Quantities (e.g. a whole price level); can exceed 32 bits.
+using SymbolId = uint32_t; // Dense index assigned by MatchingEngine::registerSymbol.
+using OrderId   = int64_t;  // ITCH order reference number (8 bytes on the wire).
+using Timestamp = int64_t;  // Event time from the feed (ITCH: nanoseconds since midnight).
+
 inline Price to_fixed(double price) {
     return static_cast<Price>(price * PRICE_SCALE + 0.5); // Round to nearest
 }

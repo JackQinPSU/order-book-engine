@@ -44,6 +44,8 @@ private:
     std::vector<Trade> handleCancel(const EngineEvent& e);
     std::vector<Trade> handleModify(const EngineEvent& e);
     std::vector<Trade> handleExecute(const EngineEvent& e);
+    std::vector<Trade> handlePartialCancel(const EngineEvent& e);
+    std::vector<Trade> handleReplace(const EngineEvent& e);
 
     // Count trades and fire the callback for each.
     void publish(const std::vector<Trade>& trades);

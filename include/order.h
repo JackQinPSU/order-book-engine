@@ -8,7 +8,7 @@
 class Order {
 public:
     Order(int64_t order_id, std::string symbol, Side side,
-          Price price, int quantity, int64_t timestamp,
+          Price price, Quantity quantity, int64_t timestamp,
           OrderType order_type = OrderType::LIMIT);
 
     // Getters
@@ -16,21 +16,21 @@ public:
     std::string getSymbol()    const { return symbol_; }
     Side        getSide()      const { return side_; }
     Price       getPrice()     const { return price_; }
-    int         getQuantity()  const { return quantity_; }
-    int         getFilled()    const { return filled_; }
+    Quantity    getQuantity()  const { return quantity_; }
+    Quantity    getFilled()    const { return filled_; }
     int64_t     getTimestamp() const { return timestamp_; }
     OrderType   getOrderType() const { return order_type_; }
 
     // State
-    int  getRemaining() const { return quantity_ - filled_; }
-    bool isFilled()     const { return filled_ >= quantity_; }
+    Quantity getRemaining() const { return quantity_ - filled_; }
+    bool     isFilled()     const { return filled_ >= quantity_; }
 
     // Actions
-    void fill(int qty);
+    void fill(Quantity qty);
 
     // In-place quantity modification (preserves time priority).
     // Sets quantity_ = new_qty. Returns false if new_qty <= filled_ (already consumed).
-    bool resize(int new_qty);
+    bool resize(Quantity new_qty);
 
     // Display
     void print() const;
@@ -40,8 +40,8 @@ private:
     std::string symbol_;
     Side        side_;
     Price       price_;
-    int         quantity_;
-    int         filled_;
+    Quantity    quantity_;
+    Quantity    filled_;
     int64_t     timestamp_;
     OrderType   order_type_;
 };
