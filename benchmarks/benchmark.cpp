@@ -85,8 +85,8 @@ struct Op {
 
 // The full pre-generated event sequence for one scenario.
 struct Workload {
-    std::vector<NewOrderEvent>    new_events;     // warm-up orders first, then measured ones
-    std::vector<CancelOrderEvent> cancel_events;
+    std::vector<EngineEvent>      new_events;     // warm-up orders first, then measured ones
+    std::vector<EngineEvent>      cancel_events;
     std::vector<Op>               ops;            // measured sequence only
     int                           warmup_orders = 0;
     size_t                        peak_resting  = 0;  // upper bound on book size seen while generating
@@ -125,16 +125,17 @@ static Workload build_workload(const Scenario& sc) {
     int64_t ts = 0;
 
     MatchingEngine sim;
+    const SymbolId sym = sim.registerSymbol(SYMBOL);
     std::vector<int64_t> live;  // ids that rested at some point (may since have been filled)
 
     auto submit_new = [&]() {
         OrderSpec o = sc.next_order(rng);
-        w.new_events.emplace_back(next_id++, SYMBOL, o.side, to_fixed(o.price), o.qty, ts++,
-                                  OrderType::LIMIT);
-        const NewOrderEvent& e = w.new_events.back();
+        w.new_events.push_back(makeNewOrder(next_id++, sym, o.side, to_fixed(o.price), o.qty, ts++,
+                                            OrderType::LIMIT));
+        const EngineEvent& e = w.new_events.back();
         sim.process(e);
         OrderBook* book = sim.getBook(SYMBOL);
-        if (book && book->hasOrder(e.getOrderId())) live.push_back(e.getOrderId());
+        if (book && book->hasOrder(e.order_id)) live.push_back(e.order_id);
     };
 
     for (int i = 0; i < sc.warmup_orders; ++i) submit_new();
@@ -150,7 +151,7 @@ static Workload build_workload(const Scenario& sc) {
                 live[j] = live.back();
                 live.pop_back();
                 if (book && book->hasOrder(id)) {
-                    w.cancel_events.emplace_back(id, ts++);
+                    w.cancel_events.push_back(makeCancel(id, ts++));
                     sim.process(w.cancel_events.back());
                     w.ops.push_back({Op::Kind::CANCEL, w.cancel_events.size() - 1});
                     did_cancel = true;
@@ -172,6 +173,7 @@ static Result run_workload(const Workload& w) {
 
     // Warm-up: fills the book and warms caches/branch predictor/allocator. Not timed.
     auto warm_up = [&](MatchingEngine& engine) {
+        engine.registerSymbol(SYMBOL);  // first registration -> same id as in build_workload
         for (int i = 0; i < w.warmup_orders; ++i) engine.process(w.new_events[i]);
     };
 
