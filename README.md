@@ -12,21 +12,24 @@ This project is designed to demonstrate low-level systems programming, data stru
 - Bid and ask side book management
 - FIFO order queues at each price level
 - Fixed-point price representation to avoid floating-point precision errors
-- Order cancellation by order ID
+- O(1) order cancellation by order ID
 - Trade generation after successful matches
+- Feed-driven updates modeled on Nasdaq ITCH 5.0: executions (`E`, `C`), partial cancels (`X`), deletes (`D`) and replaces (`U`)
+- Feed errors handled with return codes and a reject counter, not exceptions
 - Callback support for trade events
 - Unit tests with GoogleTest
 - CMake-based build system
 
 ## Architecture
 
-NewOrderEvent / CancelOrderEvent
+```
+      EngineEvent (flat 48-byte struct)
             |
             v
-    MatchingEngine
+    MatchingEngine::process()
             |
             v
-      OrderBook per symbol
+      OrderBook per symbol (indexed by SymbolId)
             |
      -----------------
      |               |
@@ -34,8 +37,11 @@ NewOrderEvent / CancelOrderEvent
      |               |
  price levels    price levels
  FIFO queues     FIFO queues
+```
 
-The matching engine receives order events and routes them to the correct OrderBook based on symbol. Each OrderBook owns a bid side and an ask side. Incoming orders are matched against the opposite side of the book using price-time priority.
+Every command is one `EngineEvent`: a plain, trivially copyable struct built with factory functions such as `makeNewOrder`, `makeCancel` and `makeExecute`. Fields an event type doesn't use stay zero. Plain data means events can later be `memcpy`'d through a lock-free ring buffer between threads.
+
+The matching engine routes each event to the correct OrderBook. Symbols are registered up front with `registerSymbol`, which returns a dense `SymbolId`, so routing is a vector index rather than a string lookup. Each OrderBook owns a bid side and an ask side. Incoming orders are matched against the opposite side of the book using price-time priority.
 
 ## Core Components
 
@@ -65,7 +71,12 @@ For example:
 
 Orders are stored by price level, and each price level contains a FIFO queue of orders.
 
-std::map<Price, std::deque<std::shared_ptr<Order>>>
+```cpp
+std::map<Price, std::list<std::shared_ptr<Order>>>        // price levels
+std::unordered_map<OrderId, {level iterator, list iterator}>  // handle per order
+```
+
+The queue is a `std::list` rather than a `std::deque` because list iterators stay valid when other elements are inserted or erased. Each resting order keeps a handle (its level and its node in the list), so a cancel from the middle of a queue is O(1).
 
 The best price is selected differently depending on the side:
 
@@ -82,6 +93,7 @@ Responsibilities:
 - Match incoming orders against the opposite side
 - Generate trades
 - Cancel resting orders
+- Apply exchange-reported updates without re-matching: `executeOrder`, `reduceOrder`, `replaceOrder`
 - Track order IDs within the book
 
 ### MatchingEngine
@@ -91,10 +103,11 @@ Top-level engine that handles incoming events.
 Responsibilities:
 
 - Route events to the correct symbol book
-- Create books for new symbols
+- Create books for registered symbols
 - Track order ID to symbol mappings
 - Return generated trades
 - Trigger trade callbacks
+- Count rejected feed events (`rejectedEvents()`)
 
 ### Trade
 
@@ -102,12 +115,15 @@ Represents an executed trade between an incoming aggressor order and a resting m
 
 Stores:
 
+- Trade ID
 - Symbol
-- Buy order ID
-- Sell order ID
+- Taker (aggressor) order ID, and the taker's side
+- Maker (resting) order ID
 - Execution price
 - Execution quantity
 - Timestamp
+
+For executions reported by a feed, the taker is unknown, so `taker_order_id` is 0.
 
 ## Order Lookup: Three Index Tables
 
@@ -142,6 +158,29 @@ An order is registered in all three tables only when it actually rests on the bo
 
 **Decision:** keep the layered design while correctness is the priority. Revisit it when replaying a full day of ITCH data. If benchmarks show the lookups are a bottleneck, merge them into a single table. Measure first, then optimize.
 
+## Two Modes: Exchange and Mirror
+
+The engine plays two roles, and they are kept separate on purpose.
+
+**Exchange mode:** orders come to us and we decide what happens. `NEW_ORDER` and `MODIFY_ORDER` run the matching loop and can produce trades.
+
+**Mirror mode:** an exchange has already decided, and we copy the result into our book from its market-data feed. These events never run the matching loop, because the exchange already did the matching. If our book thinks a replaced order now crosses the spread, our copy is the one that's wrong; inventing trades would make it worse.
+
+| ITCH 5.0 message | EventType | Book method | Effect |
+|---|---|---|---|
+| `A` / `F` Add Order | `NEW_ORDER` | `addOrder` | rest a new order |
+| `E` Order Executed | `EXECUTE_ORDER` | `executeOrder` | resting order traded at its own price |
+| `C` Executed With Price | `EXECUTE_WITH_PRICE` | `executeOrder` | as `E`, but the trade prints at the exchange's price (e.g. opening/closing cross) |
+| `X` Order Cancel | `PARTIAL_CANCEL` | `reduceOrder` | shrink by N shares in place, keeps queue priority; removes the order if N = remaining |
+| `D` Order Delete | `CANCEL_ORDER` | `cancelOrder` | remove the whole order |
+| `U` Order Replace | `REPLACE_ORDER` | `replaceOrder` | old ID removed, new ID rests at the new price/size at the back of the queue |
+
+Why `X` is not just a modify: the feed reports a *change* ("N shares cancelled") with no price, and a modify takes a new price and total. A modify can also re-match and throws on bad input; a feed update must never trade and must never crash the engine.
+
+### Feed errors
+
+A feed event that doesn't fit our book (unknown order ID, cancelling more shares than remain, a replace whose new ID already exists) means our copy has drifted from the exchange's. Mirror-mode book methods return an `ExecResult` (`OK`, `UNKNOWN_ORDER`, `BAD_QTY`, `DUPLICATE_ID`) instead of throwing, and leave the book unchanged on any non-OK result. The engine counts these in `rejectedEvents()`; a non-zero count is the signal to resynchronize. The book reports the problem (mechanism), and the engine decides what to do about it (policy).
+
 ## Matching Logic
 
 The engine uses price-time priority.
@@ -171,6 +210,7 @@ The resting order's price is used because it was already available in the book.
 
 ## Example
 
+```cpp
 #include "matching_engine.h"
 #include "event.h"
 #include "types.h"
@@ -179,36 +219,22 @@ The resting order's price is used because it was already available in the book.
 
 int main() {
     MatchingEngine engine;
+    const SymbolId aapl = engine.registerSymbol("AAPL");
 
-    engine.setTradeCallback([](const Trade& trade) {
+    engine.onTrade([](const Trade& trade) {
         trade.print();
     });
 
-    NewOrderEvent sellOrder(
-        1,
-        "AAPL",
-        Side::SELL,
-        to_fixed(150.00),
-        100,
-        1000
-    );
-
-    NewOrderEvent buyOrder(
-        2,
-        "AAPL",
-        Side::BUY,
-        to_fixed(151.00),
-        50,
-        1001
-    );
-
-    engine.process(sellOrder);
-    auto trades = engine.process(buyOrder);
+    //                    id  symbol  side        price             qty  timestamp
+    engine.process(makeNewOrder(1, aapl, Side::SELL, to_fixed(150.00), 100, 1000));
+    auto trades = engine.process(
+                   makeNewOrder(2, aapl, Side::BUY,  to_fixed(151.00), 50,  1001));
 
     std::cout << "Trades generated: " << trades.size() << std::endl;
 
     return 0;
 }
+```
 
 Expected result:
 
@@ -250,22 +276,39 @@ to convert an internal price back to a readable decimal value.
 - CMake
 - GoogleTest
 
+GoogleTest is downloaded automatically by CMake (`FetchContent`), so it doesn't need to be installed.
+
 ### Build
 
-mkdir build
-cd build
-cmake ..
-make
+```
+cmake -S . -B build
+cmake --build build --config Release
+```
+
+`--config` matters for multi-config generators such as Visual Studio; single-config generators (Make, Ninja) use `-DCMAKE_BUILD_TYPE=Release` at configure time instead.
 
 ### Run Tests
 
-ctest
+Run the test binary directly to see each test:
 
-or run the test binary directly:
+```
+build/Debug/tests          # Visual Studio: build\Debug\tests.exe
+build/Debug/tests --gtest_filter=ReplaceTest.*
+```
 
-./tests/order_book_tests
+or through CTest (reports the whole suite as one result):
 
-The exact test executable name may vary depending on your CMake configuration.
+```
+ctest --test-dir build -C Debug
+```
+
+### Run the Benchmark
+
+```
+build/Release/benchmark
+```
+
+Always benchmark a Release build. Each run appends a row to `result.md`, tagged with the commit hash.
 
 ## Project Structure
 
@@ -288,49 +331,40 @@ order-book-engine/
 │
 ├── tests/
 │   ├── book_side_tests.cpp
-│   ├── event_tests.cpp
-│   └── test_order.cpp
+│   ├── test_event.cpp
+│   ├── test_execute.cpp          # ITCH E and C
+│   ├── test_order.cpp
+│   ├── test_partial_cancel.cpp   # ITCH X
+│   └── test_replace.cpp          # ITCH U
+│
+├── benchmarks/
+│   └── benchmark.cpp
 │
 ├── CMakeLists.txt
+├── result.md                     # benchmark history
 └── README.md
 
 ## Current Limitations
 
-The current implementation focuses on the core limit order book logic. Some features are represented in the type system but are still planned or partially implemented.
-
 Known limitations:
 
-- Market orders are not fully implemented yet
-- IOC orders are not fully implemented yet
-- Modify order events are defined but not yet handled by the matching engine
-- Engine-level order tracking may need cleanup when resting orders are fully filled
-- More edge-case validation should be added for invalid prices, quantities, and symbols
-- Benchmarking is not yet included
+- Single-threaded: events are processed one at a time on the calling thread
+- No real feed input yet: events are built in code, not decoded from ITCH files
+- `modifyOrder` (exchange mode) throws on invalid input instead of returning a code, and has no dedicated tests
+- ITCH's "printable" flag on `C` messages is ignored, so non-printable executions still count as trades
+- Orders are heap-allocated `shared_ptr`s; a full day of ITCH data may show allocation cost
 
-## Planned Improvements
+## Roadmap
 
-Planned features include:
+1. **ITCH file replay:** decode Nasdaq ITCH 5.0 binary files (big-endian) into `EngineEvent`s and replay a full trading day.
+2. **SPSC ring buffer:** a lock-free single-producer single-consumer queue to pass events between threads.
+3. **Three-thread pipeline:** feed decoder → engine → output, with cross-thread latency measurement and gap detection (missed messages mark the book stale).
+4. **Live feed (optional):** a crypto exchange's L3 feed, since live ITCH isn't available to individuals.
+5. **Symbol sharding:** split symbols across engine threads.
 
-- Market order support
-- IOC order support
-- Modify order support
-- Level 2 order book snapshots
-- Better input validation
-- More complete matching tests
-- Performance benchmarks
-- CSV event replay support
-- Latency and throughput measurements
-- Better logging and debugging tools
+## Benchmarks
 
-## Example Future Benchmark Goals
-
-The engine can be extended with benchmarks such as:
-
-Processed 1,000,000 orders
-Average latency: X ns/order
-Throughput: Y orders/sec
-
-This would make the project more comparable to real-world trading infrastructure and systems programming workloads.
+`benchmarks/benchmark.cpp` measures throughput and per-operation latency percentiles (p50 / p99 / p99.9 / max) for two workloads: a mixed add/match/cancel workload with prices spread over 1-1000, and a deep-queue workload with thousands of orders per price level. Results are recorded in `result.md`.
 
 ## Why This Project Matters
 
@@ -351,7 +385,7 @@ This project demonstrates:
 - C++17
 - CMake
 - GoogleTest
-- STL containers including std::map, std::deque, and std::unordered_map
+- STL containers including std::map, std::list, and std::unordered_map
 
 ## License
 

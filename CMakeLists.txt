@@ -37,6 +37,9 @@ add_executable(tests
     tests/test_order.cpp
     tests/test_event.cpp
     tests/book_side_tests.cpp
+    tests/test_execute.cpp
+    tests/test_partial_cancel.cpp
+    tests/test_replace.cpp
     ${ENGINE_SOURCES}
 )
 target_include_directories(tests PRIVATE include)

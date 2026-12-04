@@ -2,114 +2,201 @@
 #include <iostream>
 #include <stdexcept>
 
-std::vector<Trade> MatchingEngine::process(const Event& event) {
-    switch (event.getType()) {
-        case EventType::NEW_ORDER:
-            return process(static_cast<const NewOrderEvent&>(event));
-        case EventType::CANCEL_ORDER:
-            return process(static_cast<const CancelOrderEvent&>(event));
-        case EventType::MODIFY_ORDER:
-            return process(static_cast<const ModifyOrderEvent&>(event));
-        default:
-            throw std::runtime_error("Unhandled event type in MatchingEngine::process");
-    }
+SymbolId MatchingEngine::registerSymbol(const std::string& symbol) {
+    auto it = symbol_ids_.find(symbol);
+    if (it != symbol_ids_.end()) return it->second;
+
+    const auto id = static_cast<SymbolId>(books_.size());
+    books_.push_back(std::make_unique<OrderBook>(symbol));
+    symbol_ids_.emplace(symbol, id);
+    return id;
 }
 
-std::vector<Trade> MatchingEngine::process(const NewOrderEvent& e) {
-    auto order = std::make_shared<Order>(
-        e.getOrderId(),
-        e.getSymbol(),
-        e.getSide(),
-        e.getPrice(),      // already fixed-point Price from event
-        e.getQuantity(),
-        e.getTimestamp(),
-        e.getOrderType()
-    );
+std::vector<Trade> MatchingEngine::process(const EngineEvent& e) {
+    switch (e.type) {
+        case EventType::NEW_ORDER:     return handleNew(e);
+        case EventType::CANCEL_ORDER:  return handleCancel(e);
+        case EventType::MODIFY_ORDER:  return handleModify(e);
+        case EventType::EXECUTE_ORDER: return handleExecute(e);
+        case EventType::PARTIAL_CANCEL: return handlePartialCancel(e);
+        case EventType::EXECUTE_WITH_PRICE: return handleExecute(e);  // same path, price override
+        case EventType::REPLACE_ORDER: return handleReplace(e);
+    }
+    throw std::runtime_error("Unhandled event type in MatchingEngine::process");
+}
 
-    OrderBook& book = getOrCreateBook(e.getSymbol());
-    auto trades = book.addOrder(order);
+std::vector<Trade> MatchingEngine::handleNew(const EngineEvent& e) {
+    OrderBook* book = getBook(e.symbol_id);
+    if (!book) throw std::invalid_argument("NEW_ORDER for unregistered symbol id");
+
+    auto order = std::make_shared<Order>(
+        e.order_id, book->getSymbol(), e.side, e.price, e.qty, e.timestamp, e.order_type);
+
+    auto trades = book->addOrder(order);
 
     // Track resting orders so cancel can find the right book in O(1).
     // Orders that were fully matched immediately are never rested, so skip them.
     if (!order->isFilled() && order->getOrderType() == OrderType::LIMIT) {
-        order_to_symbol_[order->getOrderId()] = e.getSymbol();
+        order_to_symbol_[e.order_id] = e.symbol_id;
     }
 
-    // Fire callback and accumulate stats
-    for (const auto& t : trades) {
-        ++total_trades_;
-        if (trade_cb_) trade_cb_(t);
-    }
-
+    publish(trades);
     return trades;
 }
 
-std::vector<Trade> MatchingEngine::process(const CancelOrderEvent& e) {
-    auto it = order_to_symbol_.find(e.getOrderId());
+std::vector<Trade> MatchingEngine::handleCancel(const EngineEvent& e) {
+    auto it = order_to_symbol_.find(e.order_id);
     if (it == order_to_symbol_.end()) return {};  // unknown or already filled
 
-    const std::string& sym = it->second;
+    const SymbolId sym = it->second;
     order_to_symbol_.erase(it);  // remove regardless — order is leaving the book
 
     if (auto* book = getBook(sym)) {
-        book->cancelOrder(e.getOrderId());
+        book->cancelOrder(e.order_id);
     }
     return {};
 }
 
+std::vector<Trade> MatchingEngine::handleModify(const EngineEvent& e) {
+    auto it = order_to_symbol_.find(e.order_id);
+    if (it == order_to_symbol_.end()) return {};
+
+    OrderBook* book = getBook(it->second);
+    if (!book) {
+        order_to_symbol_.erase(it);
+        return {};
+    }
+
+    auto trades = book->modifyOrder(e.order_id, e.price, e.qty, e.timestamp);
+
+    if (!book->hasOrder(e.order_id)) {
+        order_to_symbol_.erase(e.order_id);
+    }
+
+    publish(trades);
+    return trades;
+}
+
+std::vector<Trade> MatchingEngine::handleExecute(const EngineEvent& e) {
+    auto it = order_to_symbol_.find(e.order_id);
+    if (it == order_to_symbol_.end()) {             // If we cannot find the order
+        ++rejected_events_;                         // We add to rejected_events count 
+        return {};                                  // And return empty trade 
+    };
+
+    const SymbolId sym = it->second;
+    OrderBook* book = getBook(sym);
+
+    if (!book) {                                    // null check 
+        ++rejected_events_;
+        return {};      
+    };
+
+    Trade t;
+
+    auto res = book->executeOrder(e.order_id, e.qty, e.timestamp, t);
+
+    if (res != ExecResult::OK) {
+        ++rejected_events_;
+        return {};
+    };
+
+    if (!book->hasOrder(e.order_id)) {              // If we cannot find the order_id in book,
+        order_to_symbol_.erase(it);                 // Order was filled, remove on order_to_symbol.
+    };
+
+    if (e.type == EventType::EXECUTE_WITH_PRICE) {  // ITCH 'C': trade printed at the
+        t.price = to_double(e.price);               // exchange's price, not the order's
+    }
+
+    std::vector<Trade> trade{t};                    // Put trade inside a vector, since some events produce many trades. 
+    publish(trade);     
+
+    return trade;
+}
+
+std::vector<Trade> MatchingEngine::handlePartialCancel(const EngineEvent& e) {
+    // ITCH 'X'. Same shape as handleExecute, but no trade:
+    auto it = order_to_symbol_.find(e.order_id);
+    if (it == order_to_symbol_.end())  {
+        ++rejected_events_;                         // reject (++rejected_events_) on unknown order or non-OK reduceOrder,
+        return {};
+    };
+    
+    const SymbolId sym = it->second;
+    OrderBook* book = getBook(sym);
+
+    if (!book) {
+        rejected_events_++;
+        return {};
+    };
+
+    auto res = book->reduceOrder(e.order_id, e.qty);    // get result from reduceOrder
+
+    if (res != ExecResult::OK) {
+        ++rejected_events_;
+        return {};
+    }
+
+    if (!book->hasOrder(e.order_id)) {
+        order_to_symbol_.erase(it);
+        return {};
+    }
+    // drop from order_to_symbol_ if the order left the book, always return {}.
+
+    return {};
+}
+
+std::vector<Trade> MatchingEngine::handleReplace(const EngineEvent& e) {
+    auto it = order_to_symbol_.find(e.order_id);
+    if (it == order_to_symbol_.end()) {
+        ++rejected_events_;
+        return {};
+    }
+
+    // The new id must not already be resting anywhere, in this book or another one.
+    if (e.new_order_id != e.order_id && order_to_symbol_.count(e.new_order_id)) {
+        ++rejected_events_;
+        return {};
+    }
+
+    const SymbolId sym = it->second;
+    OrderBook* book = getBook(sym);
+    if (!book) {
+        ++rejected_events_;
+        return {};
+    }
+
+    auto res = book->replaceOrder(e.order_id, e.new_order_id, e.price, e.qty, e.timestamp);
+    if (res != ExecResult::OK) {
+        ++rejected_events_;
+        return {};
+    }
+
+    order_to_symbol_.erase(it);
+    order_to_symbol_[e.new_order_id] = sym;
+    return {};
+}
+
+void MatchingEngine::publish(const std::vector<Trade>& trades) {
+    for (const auto& t : trades) {
+        ++total_trades_;
+        if (trade_cb_) trade_cb_(t);
+    }
+}
+
+OrderBook* MatchingEngine::getBook(SymbolId id) {
+    return (id < books_.size()) ? books_[id].get() : nullptr;
+}
+
 OrderBook* MatchingEngine::getBook(const std::string& symbol) {
-    auto it = books_.find(symbol);
-    return (it != books_.end()) ? it->second.get() : nullptr;
+    auto it = symbol_ids_.find(symbol);
+    return (it != symbol_ids_.end()) ? getBook(it->second) : nullptr;
 }
 
 void MatchingEngine::printAll(int levels) const {
-    for (const auto& [sym, book] : books_) {
+    for (const auto& book : books_) {
         book->print(levels);
         std::cout << "\n";
     }
-}
-
-OrderBook& MatchingEngine::getOrCreateBook(const std::string& symbol) {
-    auto it = books_.find(symbol);
-    if (it != books_.end()) return *it->second;
-
-    auto [ins, ok] = books_.emplace(symbol, std::make_unique<OrderBook>(symbol));
-    return *ins->second;
-}
-
-std::vector<Trade> MatchingEngine::process(const ModifyOrderEvent& e) {
-    std::vector<Trade> trades;
-
-    auto it = order_to_symbol_.find(e.getOrderId());
-    if (it == order_to_symbol_.end()) {
-        return trades;
-    }
-
-    const std::string symbol = it->second;
-
-    OrderBook* book = getBook(symbol);
-    if (!book) {
-        order_to_symbol_.erase(e.getOrderId());
-        return trades;
-    }
-
-    trades = book->modifyOrder(
-        e.getOrderId(),
-        e.getNewPrice(),
-        e.getNewQty(),
-        e.getTimestamp()
-    );
-
-    if (!book->hasOrder(e.getOrderId())) {
-        order_to_symbol_.erase(e.getOrderId());
-    }
-
-    for (const auto& t : trades) {
-        ++total_trades_;
-        if (trade_cb_) {
-            trade_cb_(t);
-        }
-    }
-
-    return trades;
 }

@@ -69,11 +69,11 @@ bool BookSide::removeOrder(int64_t order_id) {
     return true;
 }
 
-int BookSide::getVolumeAtPrice(Price price) const {
+Volume BookSide::getVolumeAtPrice(Price price) const {
     auto it = price_levels_.find(price);
     if (it == price_levels_.end()) return 0;
 
-    int total = 0;
+    Volume total = 0;
     for (const auto& order : it->second) {
         if (order && !order->isFilled()) {
             total += order->getRemaining();
