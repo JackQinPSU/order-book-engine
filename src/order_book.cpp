@@ -272,3 +272,27 @@ ExecResult OrderBook::reduceOrder(int64_t order_id, Quantity qty) {
 
     return ExecResult::OK;
 }
+
+ExecResult OrderBook::replaceOrder(OrderId old_id, OrderId new_id, Price new_price,
+                                   Quantity new_qty, Timestamp timestamp) {
+    auto it = order_side_.find(old_id);
+    if (it == order_side_.end()) return ExecResult::UNKNOWN_ORDER;
+
+    const Side s = it->second;
+    BookSide& my_side = (s == Side::BUY) ? bids_ : asks_;
+
+    if (!my_side.findOrder(old_id)) return ExecResult::UNKNOWN_ORDER;
+    if (new_qty == 0) return ExecResult::BAD_QTY;
+    if (new_id != old_id && order_side_.count(new_id)) return ExecResult::DUPLICATE_ID;
+
+    // All checks passed: now mutate. Remove old first so new_id == old_id also works.
+    my_side.removeOrder(old_id);
+    order_side_.erase(it);
+
+    auto replacement = std::make_shared<Order>(
+        new_id, symbol_, s, new_price, new_qty, timestamp, OrderType::LIMIT);
+    my_side.addOrder(replacement);      // rest directly: no matchIncoming
+    order_side_[new_id] = s;
+
+    return ExecResult::OK;
+}
