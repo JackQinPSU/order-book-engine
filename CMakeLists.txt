@@ -23,6 +23,12 @@ set(ENGINE_SOURCES
     src/matching_engine.cpp
 )
 
+# ITCH 5.0 decoding (depends only on event.h, not on the engine)
+set(ITCH_SOURCES
+    src/itch/parser.cpp
+    src/itch/file_reader.cpp
+)
+
 # Main engine
 add_executable(engine
     src/main.cpp
@@ -40,12 +46,22 @@ add_executable(tests
     tests/test_execute.cpp
     tests/test_partial_cancel.cpp
     tests/test_replace.cpp
+    tests/test_itch.cpp
     ${ENGINE_SOURCES}
+    ${ITCH_SOURCES}
 )
 target_include_directories(tests PRIVATE include)
 target_link_libraries(tests PRIVATE gtest_main)
 
 add_test(NAME AllTests COMMAND $<TARGET_FILE:tests>)
+
+# ITCH file replay: replay <file> [--max N] [--symbol SYM]
+add_executable(replay
+    tools/replay.cpp
+    ${ENGINE_SOURCES}
+    ${ITCH_SOURCES}
+)
+target_include_directories(replay PRIVATE include)
 
 # Benchmark
 add_executable(benchmark
