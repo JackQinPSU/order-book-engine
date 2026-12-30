@@ -7,13 +7,14 @@
 #include "types.h"
 
 enum class EventType : uint8_t {
-    NEW_ORDER,           // ITCH 'A' / 'F'
+    NEW_ORDER,           // client order: match first, rest the remainder (not ITCH)
     CANCEL_ORDER,        // ITCH 'D': remove the whole order
     MODIFY_ORDER,        // client-side change (engine acting as the exchange, not ITCH)
     EXECUTE_ORDER,       // ITCH 'E': resting order traded at its own price
     PARTIAL_CANCEL,      // ITCH 'X': reduce a resting order by qty, keeps queue priority
     EXECUTE_WITH_PRICE,  // ITCH 'C': resting order traded at a price other than its own
-    REPLACE_ORDER        // ITCH 'U': old order gone, new order id rests at new price/qty
+    REPLACE_ORDER,       // ITCH 'U': old order gone, new order id rests at new price/qty
+    ADD_ORDER            // ITCH 'A' / 'F': already resting at the exchange, never matched here
 };
 
 // One flat event type for every command the engine accepts.
@@ -49,6 +50,14 @@ inline EngineEvent makeNewOrder(OrderId order_id, SymbolId symbol_id, Side side,
     e.qty        = qty;
     e.timestamp  = timestamp;
     e.order_type = order_type;
+    return e;
+}
+
+// Exchange reported a new resting order (ITCH 'A' / 'F').
+inline EngineEvent makeAddOrder(OrderId order_id, SymbolId symbol_id, Side side, Price price,
+                                Quantity qty, Timestamp timestamp) {
+    EngineEvent e = makeNewOrder(order_id, symbol_id, side, price, qty, timestamp);
+    e.type = EventType::ADD_ORDER;
     return e;
 }
 

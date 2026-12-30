@@ -21,6 +21,7 @@ std::vector<Trade> MatchingEngine::process(const EngineEvent& e) {
         case EventType::PARTIAL_CANCEL: return handlePartialCancel(e);
         case EventType::EXECUTE_WITH_PRICE: return handleExecute(e);  // same path, price override
         case EventType::REPLACE_ORDER: return handleReplace(e);
+        case EventType::ADD_ORDER:     return handleAdd(e);
     }
     throw std::runtime_error("Unhandled event type in MatchingEngine::process");
 }
@@ -42,6 +43,19 @@ std::vector<Trade> MatchingEngine::handleNew(const EngineEvent& e) {
 
     publish(trades);
     return trades;
+}
+
+std::vector<Trade> MatchingEngine::handleAdd(const EngineEvent& e) {
+    // Feed-driven, so bad input is counted, not thrown. The id must be new in every book.
+    OrderBook* book = getBook(e.symbol_id);
+    if (!book || order_to_symbol_.count(e.order_id) ||
+        book->restOrder(e.order_id, e.side, e.price, e.qty, e.timestamp) != ExecResult::OK) {
+        ++rejected_events_;
+        return {};
+    }
+
+    order_to_symbol_[e.order_id] = e.symbol_id;
+    return {};
 }
 
 std::vector<Trade> MatchingEngine::handleCancel(const EngineEvent& e) {

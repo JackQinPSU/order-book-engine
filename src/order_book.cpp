@@ -215,6 +215,20 @@ std::vector<Trade> OrderBook::modifyOrder(
 
     return trades;
 }
+
+ExecResult OrderBook::restOrder(OrderId order_id, Side side, Price price, Quantity qty,
+                                Timestamp timestamp) {
+    if (qty == 0) return ExecResult::BAD_QTY;
+    if (order_side_.count(order_id)) return ExecResult::DUPLICATE_ID;
+
+    BookSide& my_side = (side == Side::BUY) ? bids_ : asks_;
+    my_side.addOrder(std::make_shared<Order>(
+        order_id, symbol_, side, price, qty, timestamp, OrderType::LIMIT));
+    order_side_[order_id] = side;
+
+    return ExecResult::OK;
+}
+
 ExecResult OrderBook::executeOrder(int64_t order_id, Quantity qty, int64_t timestamp, Trade& out) {
     auto it = order_side_.find(order_id);           // lookup side in order_side_,
     if (it == order_side_.end()) return ExecResult::UNKNOWN_ORDER;         // returns UNKNOWN_ORDER if not found

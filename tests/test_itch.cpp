@@ -175,7 +175,7 @@ TEST_F(ItchParserTest, AddOrderBuy) {
     feed(addOrder(7, 34'200'000'000'000ull, 9001, 'B', 300, "AAPL", 1'502'500));
 
     const EngineEvent& e = only();
-    EXPECT_EQ(e.type, EventType::NEW_ORDER);
+    EXPECT_EQ(e.type, EventType::ADD_ORDER);
     EXPECT_EQ(e.symbol_id, 100u);                 // the id our SymbolSink returned for locate 7
     EXPECT_EQ(e.order_id, 9001);
     EXPECT_EQ(e.side, Side::BUY);
@@ -196,7 +196,7 @@ TEST_F(ItchParserTest, AddOrderMpidDecodesLikeAdd) {
     feed(addOrderMpid(7, 5, 42, 'S', 75, "AAPL", 990'000));
 
     const EngineEvent& e = only();
-    EXPECT_EQ(e.type, EventType::NEW_ORDER);
+    EXPECT_EQ(e.type, EventType::ADD_ORDER);
     EXPECT_EQ(e.order_id, 42);
     EXPECT_EQ(e.side, Side::SELL);
     EXPECT_EQ(e.qty, 75u);
@@ -295,7 +295,7 @@ TEST(ItchEndToEndTest, SessionLeavesExpectedBook) {
         [&](std::string_view s) { return engine.registerSymbol(std::string(s)); },
         [&](const EngineEvent& e) {
             auto t = engine.process(e);
-            if (e.type == EventType::NEW_ORDER) phantom += static_cast<int64_t>(t.size());
+            if (e.type == EventType::ADD_ORDER) phantom += static_cast<int64_t>(t.size());
         });
     auto feed = [&](const std::vector<uint8_t>& m) { parser.onMessage(m.data(), m.size()); };
 
@@ -317,6 +317,32 @@ TEST(ItchEndToEndTest, SessionLeavesExpectedBook) {
     EXPECT_EQ(engine.totalTrades(), 1);                      // only the 'E'
     EXPECT_EQ(engine.rejectedEvents(), 1);                   // only the unknown delete
     EXPECT_EQ(phantom, 0);
+}
+
+// Seen in real data (MKD, 2019-12-30): while a stock is halted Nasdaq accepts orders but does
+// not match, so the book may be crossed. The add must rest and both orders must stay deletable.
+TEST(ItchEndToEndTest, CrossedAddsDuringHaltRestWithoutTrading) {
+    MatchingEngine engine;
+    itch::Parser parser(
+        [&](std::string_view s) { return engine.registerSymbol(std::string(s)); },
+        [&](const EngineEvent& e) { engine.process(e); });
+    auto feed = [&](const std::vector<uint8_t>& m) { parser.onMessage(m.data(), m.size()); };
+
+    feed(stockDirectory(1, "MKD"));
+    feed(addOrder(1, 1, 10, 'B', 100, "MKD", 80'100));       // bid 100 @ 8.01
+    feed(addOrder(1, 2, 11, 'S', 100, "MKD", 53'800));       // ask 100 @ 5.38: crosses
+
+    OrderBook* book = engine.getBook("MKD");
+    ASSERT_NE(book, nullptr);
+    EXPECT_EQ(engine.totalTrades(), 0);
+    EXPECT_TRUE(book->hasOrder(10));
+    EXPECT_TRUE(book->hasOrder(11));
+
+    feed(del(1, 3, 10));
+    feed(del(1, 4, 11));
+    EXPECT_EQ(engine.rejectedEvents(), 0);
+    EXPECT_FALSE(book->hasOrder(10));
+    EXPECT_FALSE(book->hasOrder(11));
 }
 
 // ---- FileReader: BinaryFILE framing ----

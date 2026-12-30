@@ -16,7 +16,7 @@ enum class ExecResult : uint8_t {
     OK,             // applied; `out` holds the trade
     UNKNOWN_ORDER,  // order_id not resting here (missed its add, or joined the feed late)
     BAD_QTY,        // qty == 0 or qty > remaining: our book disagrees with the exchange
-    DUPLICATE_ID    // replace's new order id is already resting: our book disagrees
+    DUPLICATE_ID    // the new order id is already resting: our book disagrees
 };
 
 class OrderBook {
@@ -50,6 +50,12 @@ public:
     Quantity new_qty,
     int64_t timestamp
     );
+
+    // Apply an add reported by an exchange feed (ITCH 'A' / 'F'): rest the order as is.
+    // Does NOT run matchIncoming, even if the book becomes crossed: that is legal while a
+    // stock is halted. On any non-OK result the book is unchanged.
+    ExecResult restOrder(OrderId order_id, Side side, Price price, Quantity qty,
+                         Timestamp timestamp);
 
     // Apply an execution reported by an exchange feed (e.g. ITCH 'E') to one specific
     // resting order. The exchange already matched it, so this does NOT run matchIncoming.

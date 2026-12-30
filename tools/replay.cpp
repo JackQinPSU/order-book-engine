@@ -32,6 +32,7 @@ const char* eventName(EventType t) {
         case EventType::PARTIAL_CANCEL:     return "PARTIAL_CANCEL";
         case EventType::EXECUTE_WITH_PRICE: return "EXECUTE_WITH_PRICE";
         case EventType::REPLACE_ORDER:      return "REPLACE_ORDER";
+        case EventType::ADD_ORDER:          return "ADD_ORDER";
     }
     return "?";
 }
@@ -74,14 +75,16 @@ int main(int argc, char** argv) {
     MatchingEngine engine;
 
     std::array<uint64_t, 8> events_by_type{};
-    uint64_t phantom_trades = 0;   // trades produced by NEW_ORDER: should be 0 in mirror mode
+    uint64_t phantom_trades = 0;   // trades from anything but 'E'/'C': should be 0 in mirror mode
 
     itch::Parser parser(
         [&](std::string_view sym) { return engine.registerSymbol(std::string(sym)); },
         [&](const EngineEvent& e) {
             ++events_by_type[static_cast<size_t>(e.type)];
             auto trades = engine.process(e);
-            if (e.type == EventType::NEW_ORDER) phantom_trades += trades.size();
+            if (e.type != EventType::EXECUTE_ORDER && e.type != EventType::EXECUTE_WITH_PRICE) {
+                phantom_trades += trades.size();
+            }
         });
 
     const auto start = std::chrono::steady_clock::now();
@@ -126,7 +129,7 @@ int main(int argc, char** argv) {
     }
     std::cout << "books           " << engine.numSymbols() << "\n";
     std::cout << "trades          " << engine.totalTrades() << "\n";
-    std::cout << "phantom trades  " << phantom_trades << "   (adds that crossed our book; should be 0)\n";
+    std::cout << "phantom trades  " << phantom_trades << "   (trades the exchange did not report; should be 0)\n";
     std::cout << "rejected events " << engine.rejectedEvents() << "   (our book disagreed with the feed; should be 0)\n";
 
     if (!show_symbol.empty()) {

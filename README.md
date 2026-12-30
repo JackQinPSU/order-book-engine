@@ -14,7 +14,8 @@ This project is designed to demonstrate low-level systems programming, data stru
 - Fixed-point price representation to avoid floating-point precision errors
 - O(1) order cancellation by order ID
 - Trade generation after successful matches
-- Feed-driven updates modeled on Nasdaq ITCH 5.0: executions (`E`, `C`), partial cancels (`X`), deletes (`D`) and replaces (`U`)
+- Nasdaq ITCH 5.0 binary file decoding and replay (`replay` tool)
+- Feed-driven updates from ITCH: adds (`A`, `F`), executions (`E`, `C`), partial cancels (`X`), deletes (`D`) and replaces (`U`)
 - Feed errors handled with return codes and a reject counter, not exceptions
 - Callback support for trade events
 - Unit tests with GoogleTest
@@ -93,7 +94,7 @@ Responsibilities:
 - Match incoming orders against the opposite side
 - Generate trades
 - Cancel resting orders
-- Apply exchange-reported updates without re-matching: `executeOrder`, `reduceOrder`, `replaceOrder`
+- Apply exchange-reported updates without re-matching: `restOrder`, `executeOrder`, `reduceOrder`, `replaceOrder`
 - Track order IDs within the book
 
 ### MatchingEngine
@@ -168,7 +169,7 @@ The engine plays two roles, and they are kept separate on purpose.
 
 | ITCH 5.0 message | EventType | Book method | Effect |
 |---|---|---|---|
-| `A` / `F` Add Order | `NEW_ORDER` | `addOrder` | rest a new order |
+| `A` / `F` Add Order | `ADD_ORDER` | `restOrder` | rest a new order, even if it crosses the book |
 | `E` Order Executed | `EXECUTE_ORDER` | `executeOrder` | resting order traded at its own price |
 | `C` Executed With Price | `EXECUTE_WITH_PRICE` | `executeOrder` | as `E`, but the trade prints at the exchange's price (e.g. opening/closing cross) |
 | `X` Order Cancel | `PARTIAL_CANCEL` | `reduceOrder` | shrink by N shares in place, keeps queue priority; removes the order if N = remaining |
@@ -179,7 +180,49 @@ Why `X` is not just a modify: the feed reports a *change* ("N shares cancelled")
 
 ### Feed errors
 
-A feed event that doesn't fit our book (unknown order ID, cancelling more shares than remain, a replace whose new ID already exists) means our copy has drifted from the exchange's. Mirror-mode book methods return an `ExecResult` (`OK`, `UNKNOWN_ORDER`, `BAD_QTY`, `DUPLICATE_ID`) instead of throwing, and leave the book unchanged on any non-OK result. The engine counts these in `rejectedEvents()`; a non-zero count is the signal to resynchronize. The book reports the problem (mechanism), and the engine decides what to do about it (policy).
+A feed event that doesn't fit our book (unknown order ID, cancelling more shares than remain, an add or replace whose new ID already exists) means our copy has drifted from the exchange's. Mirror-mode book methods return an `ExecResult` (`OK`, `UNKNOWN_ORDER`, `BAD_QTY`, `DUPLICATE_ID`) instead of throwing, and leave the book unchanged on any non-OK result. The engine counts these in `rejectedEvents()`; a non-zero count is the signal to resynchronize. The book reports the problem (mechanism), and the engine decides what to do about it (policy).
+
+## Findings From Real Data
+
+Replaying real Nasdaq data (2019-12-30) exposed two bugs that the hand-written tests had missed.
+
+**Full day, after the fixes** (268,744,780 messages, 8.25 GB):
+
+| Check | Result |
+|---|---|
+| Malformed / unknown messages | 0 |
+| Phantom trades (trades the exchange did not report) | 0 |
+| Rejected events | 0 |
+| Trades in our engine vs. `E` + `C` messages in the feed | 5,822,741 vs. 5,822,741 |
+| Throughput (single thread, including file reading) | about 591,000 messages/s (455 s) |
+| Peak memory | about 1 GB |
+
+Throughput is one run on a desktop PC. The first 5.1 million messages alone ran at about 1.75 million messages/s, so the engine slows down over the day; the cause has not been profiled yet.
+
+**Before and after**, on the first 5.1 million messages, where the bugs were found:
+
+| Check | Before | After |
+|---|---|---|
+| Malformed / unknown messages | 0 | 0 |
+| Phantom trades (trades the exchange did not report) | 51 | 0 |
+| Rejected events | 2 | 0 |
+| Trades in our engine vs. `E` messages in the feed | 25,768 vs. 25,717 | 25,717 vs. 25,717 |
+
+### 1. A halted stock can have a crossed book
+
+**Symptom:** our engine produced 51 trades that Nasdaq never reported.
+
+**Cause:** all 51 were in two stocks, PNRL and MKD, while they were halted (ITCH `H` message, state `H`). During a halt Nasdaq accepts orders but does not match them, so a bid can sit above an ask. For example, at 08:43:44 a sell order in MKD was added at $5.38 while a buy order was resting at $8.01. Adds were going through `NEW_ORDER`, which matches first, so we invented trades and removed orders that were still live at the exchange.
+
+**Fix:** ITCH adds now use a separate `ADD_ORDER` event and `OrderBook::restOrder`, which never matches. The feed reports real trades with `E` and `C`; a mirror book must not work them out for itself. `NEW_ORDER` still matches, for exchange mode.
+
+### 2. Missed deletes were silent
+
+**Symptom:** none, which was the problem. A delete for an unknown order was ignored and not counted, so a book that had drifted could still report 0 rejects.
+
+**Fix:** `handleCancel` now counts these in `rejectedEvents()`. This was fixed just before the replay, and both rejects in the "Before" column are deletes of orders that bug 1 had wrongly removed. Without this fix they would not have shown up.
+
+**Takeaway:** the unit tests only covered cases we had thought of. The regression test for bug 1 is `ItchEndToEndTest.CrossedAddsDuringHaltRestWithoutTrading`.
 
 ## Matching Logic
 
@@ -302,6 +345,16 @@ or through CTest (reports the whole suite as one result):
 ctest --test-dir build -C Debug
 ```
 
+### Replay an ITCH File
+
+Download a sample day from https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/ and decompress it (several GB), then:
+
+```
+build/Release/replay <file> [--max N] [--symbol AAPL] [--levels 5]
+```
+
+It prints message counts, throughput, phantom trades and rejected events. The last two should be 0.
+
 ### Run the Benchmark
 
 ```
@@ -316,6 +369,7 @@ order-book-engine/
 ├── include/
 │   ├── book_side.h
 │   ├── event.h
+│   ├── itch/                     # byte reader, message sizes, parser, file reader
 │   ├── matching_engine.h
 │   ├── order.h
 │   ├── order_book.h
@@ -324,6 +378,7 @@ order-book-engine/
 │
 ├── src/
 │   ├── book_side.cpp
+│   ├── itch/                     # parser.cpp, file_reader.cpp
 │   ├── matching_engine.cpp
 │   ├── order.cpp
 │   ├── order_book.cpp
@@ -331,14 +386,20 @@ order-book-engine/
 │
 ├── tests/
 │   ├── book_side_tests.cpp
+│   ├── test_add.cpp              # ITCH A and F
+│   ├── test_cancel.cpp           # ITCH D
 │   ├── test_event.cpp
 │   ├── test_execute.cpp          # ITCH E and C
+│   ├── test_itch.cpp             # decoder, file reader, end to end
 │   ├── test_order.cpp
 │   ├── test_partial_cancel.cpp   # ITCH X
 │   └── test_replace.cpp          # ITCH U
 │
 ├── benchmarks/
 │   └── benchmark.cpp
+│
+├── tools/
+│   └── replay.cpp                # ITCH file replay
 │
 ├── CMakeLists.txt
 ├── result.md                     # benchmark history
@@ -349,14 +410,14 @@ order-book-engine/
 Known limitations:
 
 - Single-threaded: events are processed one at a time on the calling thread
-- No real feed input yet: events are built in code, not decoded from ITCH files
+- Feed input is ITCH files only, not a live feed; one full day has been replayed so far
 - `modifyOrder` (exchange mode) throws on invalid input instead of returning a code, and has no dedicated tests
 - ITCH's "printable" flag on `C` messages is ignored, so non-printable executions still count as trades
-- Orders are heap-allocated `shared_ptr`s; a full day of ITCH data may show allocation cost
+- Orders are heap-allocated `shared_ptr`s; full-day replay throughput drops to about a third of its early rate, and allocation is one suspect
 
 ## Roadmap
 
-1. **ITCH file replay:** decode Nasdaq ITCH 5.0 binary files (big-endian) into `EngineEvent`s and replay a full trading day.
+1. **ITCH file replay (done):** a full trading day replays with no rejects. Next: profile the full-day slowdown.
 2. **SPSC ring buffer:** a lock-free single-producer single-consumer queue to pass events between threads.
 3. **Three-thread pipeline:** feed decoder → engine → output, with cross-thread latency measurement and gap detection (missed messages mark the book stale).
 4. **Live feed (optional):** a crypto exchange's L3 feed, since live ITCH isn't available to individuals.

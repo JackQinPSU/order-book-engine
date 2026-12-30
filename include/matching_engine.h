@@ -41,6 +41,7 @@ public:
 
 private:
     std::vector<Trade> handleNew(const EngineEvent& e);
+    std::vector<Trade> handleAdd(const EngineEvent& e);
     std::vector<Trade> handleCancel(const EngineEvent& e);
     std::vector<Trade> handleModify(const EngineEvent& e);
     std::vector<Trade> handleExecute(const EngineEvent& e);

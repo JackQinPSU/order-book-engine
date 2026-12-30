@@ -98,7 +98,7 @@ bool Parser::decodeOrderMessage(const uint8_t* msg, EngineEvent& out) {
                 return false;
             }
             // ITCH prices have 4 implied decimals, same as PRICE_SCALE: no conversion.
-            out = makeNewOrder(ref, sym, side, readBE32(msg + 32), readBE32(msg + 20), ts);
+            out = makeAddOrder(ref, sym, side, readBE32(msg + 32), readBE32(msg + 20), ts);
             return true;
         }
 
