@@ -25,7 +25,7 @@ inline const char* to_string(OrderType t) {
     return "UNKNOWN";
 }
 
-using Price =  int64_t; // Price in 4 decimal places (e.g., $100.50 -> 10050) so that we can avoid floating point issues.
+using Price =  int64_t; // Price in 4 decimal places (e.g., $100.50 -> 1005000) so that we can avoid floating point issues.
 constexpr int64_t PRICE_SCALE = 10000; 
 
 using Quantity = uint32_t; // Shares in one order/execution. Matches ITCH 5.0's 4-byte share fields.

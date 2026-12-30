@@ -28,12 +28,43 @@ std::vector<Trade> MatchingEngine::process(const EngineEvent& e) {
 
 std::vector<Trade> MatchingEngine::handleNew(const EngineEvent& e) {
     OrderBook* book = getBook(e.symbol_id);
-    if (!book) throw std::invalid_argument("NEW_ORDER for unregistered symbol id");
+
+    // Reject invalid orders here, before addOrder can trade or change the book.
+    // the book could not be found
+    if (!book) {
+        ++rejected_events_;
+        return {};
+    }
+
+    // the order quantity is 0
+    if (e.qty == 0) {
+        ++rejected_events_;
+        return {};
+    }
+
+    // LIMIT and IOC need a positive price; MARKET ignores its price
+    if (e.order_type != OrderType::MARKET && e.price <= 0) {
+        ++rejected_events_;
+        return {};
+    }
+
+    // the id is already resting, in this book or another one
+    if (order_to_symbol_.count(e.order_id)) {
+        ++rejected_events_;
+        return {};
+    }
 
     auto order = std::make_shared<Order>(
         e.order_id, book->getSymbol(), e.side, e.price, e.qty, e.timestamp, e.order_type);
 
     auto trades = book->addOrder(order);
+
+    // Makers this order filled completely have left the book: drop their ids too.
+    for (const auto& t : trades) {
+        if (!book->hasOrder(t.maker_order_id)) {
+            order_to_symbol_.erase(t.maker_order_id);
+        }
+    }
 
     // Track resting orders so cancel can find the right book in O(1).
     // Orders that were fully matched immediately are never rested, so skip them.
@@ -86,6 +117,13 @@ std::vector<Trade> MatchingEngine::handleModify(const EngineEvent& e) {
     }
 
     auto trades = book->modifyOrder(e.order_id, e.price, e.qty, e.timestamp);
+
+    // A modify can cross the spread and fill makers too.
+    for (const auto& t : trades) {
+        if (!book->hasOrder(t.maker_order_id)) {
+            order_to_symbol_.erase(t.maker_order_id);
+        }
+    }
 
     if (!book->hasOrder(e.order_id)) {
         order_to_symbol_.erase(e.order_id);
