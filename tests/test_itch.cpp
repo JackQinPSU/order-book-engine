@@ -305,7 +305,7 @@ TEST(ItchEndToEndTest, SessionLeavesExpectedBook) {
     feed(executed(1, 3, 10, 30));                            // bid -> 70
     feed(cancel(1, 4, 10, 20));                              // bid -> 50
     feed(replace(1, 5, 11, 12, 40, 1'005'000));              // ask is now id 12, 40 @ 100.50
-    feed(del(1, 6, 999));                                    // unknown id: ignored by the engine
+    feed(del(1, 6, 999));                                    // unknown id: rejected, book unchanged
 
     OrderBook* book = engine.getBook("AAPL");
     ASSERT_NE(book, nullptr);
@@ -315,7 +315,7 @@ TEST(ItchEndToEndTest, SessionLeavesExpectedBook) {
     EXPECT_EQ(book->getBestAsk()->getOrderId(), 12);
     EXPECT_EQ(book->getBestAsk()->getPrice(), to_fixed(100.50));
     EXPECT_EQ(engine.totalTrades(), 1);                      // only the 'E'
-    EXPECT_EQ(engine.rejectedEvents(), 0);
+    EXPECT_EQ(engine.rejectedEvents(), 1);                   // only the unknown delete
     EXPECT_EQ(phantom, 0);
 }
 

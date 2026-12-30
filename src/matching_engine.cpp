@@ -46,13 +46,17 @@ std::vector<Trade> MatchingEngine::handleNew(const EngineEvent& e) {
 
 std::vector<Trade> MatchingEngine::handleCancel(const EngineEvent& e) {
     auto it = order_to_symbol_.find(e.order_id);
-    if (it == order_to_symbol_.end()) return {};  // unknown or already filled
+    if (it == order_to_symbol_.end()) {  // unknown or already gone
+        ++rejected_events_;
+        return {};
+    }
 
     const SymbolId sym = it->second;
     order_to_symbol_.erase(it);  // remove regardless — order is leaving the book
 
-    if (auto* book = getBook(sym)) {
-        book->cancelOrder(e.order_id);
+    OrderBook* book = getBook(sym);
+    if (!book || !book->cancelOrder(e.order_id)) {
+        ++rejected_events_;
     }
     return {};
 }

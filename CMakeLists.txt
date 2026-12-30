@@ -44,6 +44,7 @@ add_executable(tests
     tests/test_event.cpp
     tests/book_side_tests.cpp
     tests/test_execute.cpp
+    tests/test_cancel.cpp
     tests/test_partial_cancel.cpp
     tests/test_replace.cpp
     tests/test_itch.cpp
